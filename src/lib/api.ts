@@ -7,6 +7,7 @@ import { normalizeForComparison } from './utils';
 import { pickRateForDate } from './currency';
 import { sortCreditCards } from './creditCards';
 import { sumBalanceUsdCents } from './balance';
+import type { SuggestionHistoryItem } from './suggestions';
 
 // Transaction Input without system fields
 export type TransactionInput = Omit<Transaction, 'id' | 'user_id' | 'created_at' | 'updated_at' | 'deleted_at'>;
@@ -809,6 +810,27 @@ export async function fetchDistinctTags(): Promise<string[]> {
     return uniqueTags.sort((a, b) => a.localeCompare(b));
 }
 
+/** The tags used most recently, newest first (case/accent-insensitively unique). */
+export async function fetchRecentTags(limit: number = 12): Promise<string[]> {
+    const db = await getDatabaseAsync();
+    const userId = await getUserId();
+
+    const result = await db.query<{ tag: string }>(`
+        SELECT tag FROM transactions
+        WHERE user_id = $1 AND deleted_at IS NULL
+        ORDER BY created_at DESC
+        LIMIT 300
+    `, [userId]);
+
+    const tags = new Map<string, string>();
+    for (const { tag } of result.rows) {
+        if (!tag) continue;
+        const norm = normalizeForComparison(tag);
+        if (!tags.has(norm)) tags.set(norm, tag.trim());
+    }
+    return [...tags.values()].slice(0, limit);
+}
+
 // ============================================================================
 // Recurring Rules
 // ============================================================================
@@ -1135,6 +1157,29 @@ export async function countPendingImportEntries(): Promise<number> {
         WHERE user_id = $1 AND deleted_at IS NULL AND status = 'pending'
     `, [userId]);
     return result.rows[0]?.count ?? 0;
+}
+
+/**
+ * Confirmed entries with the category and tag of their transaction, for suggestions
+ * (src/lib/suggestions.ts). Read-only. Cuotas entries have no transaction and are left out.
+ */
+export async function fetchSuggestionHistory(excludeEntryId: string): Promise<SuggestionHistoryItem[]> {
+    const db = await getDatabaseAsync();
+    const userId = await getUserId();
+
+    const result = await db.query<SuggestionHistoryItem>(`
+        SELECT e.description, e.kind, COALESCE(e.direction, t.direction) AS direction,
+               e.amount_cents, COALESCE(e.date, t.date) AS date, t.category, t.tag
+        FROM import_entries e
+        JOIN transactions t ON t.id = e.transaction_id AND t.deleted_at IS NULL
+        WHERE e.user_id = $1 AND e.deleted_at IS NULL AND e.status = 'confirmed' AND e.id <> $2
+        ORDER BY e.resolved_at ASC
+    `, [userId, excludeEntryId]);
+
+    return result.rows.map(row => ({
+        ...row,
+        amount_cents: row.amount_cents != null ? Number(row.amount_cents) : null,
+    }));
 }
 
 async function setImportEntryStatus(

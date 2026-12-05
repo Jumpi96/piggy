@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
-import { fetchRecurringRules, insertRecurringRule, updateRecurringRule, deleteRecurringRule, fetchCurrencies, fetchDistinctTags, fetchCreditCards } from '../lib/api';
+import { useState, useEffect } from 'react';
+import { fetchRecurringRules, insertRecurringRule, updateRecurringRule, deleteRecurringRule, fetchCurrencies, fetchDistinctTags, fetchRecentTags, fetchCreditCards } from '../lib/api';
 import { calculateEndDate } from '../lib/recurrence';
 import { getTodayLocalDate, formatLocalDate } from '../lib/dates';
 import { cn, normalizeForComparison } from '../lib/utils';
@@ -7,8 +7,15 @@ import { sortCreditCards } from '../lib/creditCards';
 import { CATEGORIES, PAYMENT_METHODS } from '../lib/constants';
 import { evaluateAmountExpression } from '../lib/amountExpression';
 import { AmountInput } from '../components/AmountInput';
-import type { RecurringRule, Currency, ScheduleType, CreditCard } from '../types';
-import { Plus, Trash2, Edit2, Copy, Loader2, Info, Calendar, HelpCircle } from 'lucide-react';
+import { CategoryPills } from '../components/CategoryPills';
+import { ChoicePills } from '../components/ChoicePills';
+import { DirectionToggle } from '../components/DirectionToggle';
+import { FormSheet } from '../components/FormSheet';
+import { SaveBar } from '../components/SaveBar';
+import { TagField } from '../components/TagField';
+import { fieldClass, labelClass } from '../components/formStyles';
+import type { RecurringRule, Currency, ScheduleType, CreditCard, PaymentMethod } from '../types';
+import { Plus, Trash2, Edit2, Copy, Loader2, Info, HelpCircle } from 'lucide-react';
 
 const SCHEDULE_TYPES = [
     { value: 'monthly_day', label: 'Monthly on Date' },
@@ -42,11 +49,9 @@ export function RecurringRulesPage() {
     // Raw amount text so calculator expressions ("100+20") survive until submit
     const [amountInput, setAmountInput] = useState('');
 
-    // Autocomplete State
+    // Tag choices
     const [allTags, setAllTags] = useState<string[]>([]);
-    const [showTagSuggestions, setShowTagSuggestions] = useState(false);
-    const tagInputRef = useRef<HTMLInputElement>(null);
-    const suggestionsRef = useRef<HTMLDivElement>(null);
+    const [recentTags, setRecentTags] = useState<string[]>([]);
 
     const [occurrencesHelper, setOccurrencesHelper] = useState<string>('');
 
@@ -56,11 +61,12 @@ export function RecurringRulesPage() {
     const load = async () => {
         setIsLoading(true);
         try {
-            const [r, c, t, cards] = await Promise.all([
+            const [r, c, t, cards, recent] = await Promise.all([
                 fetchRecurringRules(),
                 fetchCurrencies(),
                 fetchDistinctTags(),
-                fetchCreditCards(true)
+                fetchCreditCards(true),
+                fetchRecentTags()
             ]);
             setRules(r);
             const sortedCurrencies = c.sort((a, b) => a.code.localeCompare(b.code));
@@ -70,24 +76,13 @@ export function RecurringRulesPage() {
                 setFormData(prev => ({ ...prev, currency_code: sortedCurrencies[0].code }));
             }
             setAllTags(t);
+            setRecentTags(recent);
         } catch (err) {
             console.error(err);
         } finally {
             setIsLoading(false);
         }
     };
-
-    // Close suggestions on click outside
-    useEffect(() => {
-        function handleClickOutside(event: MouseEvent) {
-            if (suggestionsRef.current && !suggestionsRef.current.contains(event.target as Node) &&
-                tagInputRef.current && !tagInputRef.current.contains(event.target as Node)) {
-                setShowTagSuggestions(false);
-            }
-        }
-        document.addEventListener("mousedown", handleClickOutside);
-        return () => document.removeEventListener("mousedown", handleClickOutside);
-    }, []);
 
     useEffect(() => { load(); }, [lastDataUpdate]);
 
@@ -338,108 +333,63 @@ export function RecurringRulesPage() {
             )}
 
             {showForm && (
-                <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
-                    <div className="bg-white dark:bg-zinc-900 w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden border border-gray-100 dark:border-zinc-800 animate-in fade-in zoom-in duration-200">
-                        <div className="p-6 border-b border-gray-50 dark:border-zinc-800 flex items-center justify-between">
-                            <h2 className="text-xl font-bold">{editingId ? 'Edit Rule' : 'New Recurring Rule'}</h2>
-                            <button onClick={() => setShowForm(false)} className="p-1 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded-lg transition-colors">
-                                <Plus className="w-6 h-6 text-gray-400 rotate-45" />
-                            </button>
+                <FormSheet label={editingId ? 'Edit rule' : 'New recurring rule'}>
+                    <form onSubmit={handleSubmit} className="px-4 pt-4 space-y-4 text-zinc-900 dark:text-zinc-100">
+                        <div className="flex items-center justify-between gap-3">
+                            <h2 className="text-xl font-bold tracking-tight">{editingId ? 'Edit Rule' : 'New Recurring Rule'}</h2>
+                            <DirectionToggle
+                                value={formData.direction ?? 'expense'}
+                                onChange={direction => setFormData(prev => ({
+                                    ...prev,
+                                    direction,
+                                    // A category belongs to one direction.
+                                    category: CATEGORIES.some(c => c.name === prev.category && c.direction !== direction) ? '' : prev.category,
+                                }))}
+                            />
                         </div>
-                        <form onSubmit={handleSubmit} className="p-6 pb-24 md:pb-6 space-y-5 max-h-[80vh] overflow-y-auto">
-                            <div className="grid grid-cols-2 gap-4">
-                                <div>
-                                    <label className="block text-xs font-bold text-gray-500 dark:text-gray-400 mb-1.5 uppercase tracking-wider">Type</label>
-                                    <select
-                                        value={formData.direction}
-                                        onChange={e => setFormData({ ...formData, direction: e.target.value as any })}
-                                        className="w-full p-2.5 rounded-lg border border-gray-200 dark:border-zinc-700 dark:bg-zinc-800 focus:ring-2 focus:ring-emerald-500 outline-none transition-all"
-                                    >
-                                        <option value="expense">Expense</option>
-                                        <option value="income">Income</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <label className="block text-xs font-bold text-gray-500 dark:text-gray-400 mb-1.5 uppercase tracking-wider">Category</label>
-                                    <select
-                                        value={formData.category}
-                                        onChange={e => setFormData({ ...formData, category: e.target.value })}
-                                        className="w-full p-2.5 rounded-lg border border-gray-200 dark:border-zinc-700 dark:bg-zinc-800 focus:ring-2 focus:ring-emerald-500 outline-none transition-all"
-                                        required
-                                    >
-                                        <option value="">Select category...</option>
-                                        {CATEGORIES.filter(c => c.direction === formData.direction).map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
-                                    </select>
-                                </div>
+
+                        <div className="grid grid-cols-3 gap-2">
+                            <div className="col-span-2 relative">
+                                <label className={labelClass}>Amount</label>
+                                <AmountInput value={amountInput} onChange={setAmountInput} className={cn(fieldClass, 'text-xl font-bold')} />
                             </div>
-
-                            <div className="space-y-2 relative">
-                                <label className="block text-xs font-bold text-gray-500 dark:text-gray-400 mb-1.5 uppercase tracking-wider">Tag (Title)</label>
-                                <input
-                                    ref={tagInputRef}
-                                    type="text"
-                                    value={formData.tag || ''}
-                                    onFocus={() => setShowTagSuggestions(true)}
-                                    onChange={e => {
-                                        setFormData({ ...formData, tag: e.target.value });
-                                        setShowTagSuggestions(true);
-                                    }}
-                                    placeholder="e.g. Rent, Salary..."
-                                    className="w-full p-2.5 rounded-lg border border-gray-200 dark:border-zinc-700 dark:bg-zinc-800 focus:ring-2 focus:ring-emerald-500 outline-none transition-all"
-                                    required
-                                    autoComplete="off"
-                                />
-
-                                {showTagSuggestions && allTags.filter(t => normalizeForComparison(t).includes(normalizeForComparison(formData.tag || ''))).length > 0 && (
-                                    <div
-                                        ref={suggestionsRef}
-                                        className="absolute z-10 w-full mt-1 bg-white dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700 rounded-lg shadow-lg max-h-48 overflow-y-auto"
-                                    >
-                                        {allTags
-                                            .filter(t => normalizeForComparison(t).includes(normalizeForComparison(formData.tag || '')))
-                                            .map((suggestion) => (
-                                                <button
-                                                    key={suggestion}
-                                                    type="button"
-                                                    className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-zinc-700 transition-colors"
-                                                    onClick={() => {
-                                                        setFormData({ ...formData, tag: suggestion });
-                                                        setShowTagSuggestions(false);
-                                                    }}
-                                                >
-                                                    {suggestion}
-                                                </button>
-                                            ))}
-                                    </div>
-                                )}
+                            <div>
+                                <label className={labelClass} htmlFor="ruleCurrency">Currency</label>
+                                <select
+                                    id="ruleCurrency"
+                                    value={formData.currency_code}
+                                    onChange={e => setFormData({ ...formData, currency_code: e.target.value })}
+                                    className={cn(fieldClass, 'text-lg')}
+                                >
+                                    {currencies.map(c => <option key={c.code} value={c.code}>{c.code}</option>)}
+                                </select>
                             </div>
+                        </div>
 
-                            <div className="space-y-2">
-                                <label className="block text-xs font-bold text-gray-500 dark:text-gray-400 mb-1.5 uppercase tracking-wider">Note (Optional)</label>
-                                <textarea
-                                    value={formData.note || ''}
-                                    onChange={e => setFormData({ ...formData, note: e.target.value })}
-                                    placeholder="Add extra details..."
-                                    rows={2}
-                                    className="w-full p-2.5 rounded-lg border border-gray-200 dark:border-zinc-700 dark:bg-zinc-800 focus:ring-2 focus:ring-emerald-500 outline-none transition-all resize-none"
-                                />
-                            </div>
+                        <CategoryPills
+                            direction={formData.direction ?? 'expense'}
+                            value={formData.category ?? ''}
+                            onChange={category => setFormData(prev => ({ ...prev, category }))}
+                        />
 
-                            <div className="grid grid-cols-2 gap-4">
-                                <div>
-                                    <label className="block text-xs font-bold text-gray-500 dark:text-gray-400 mb-1.5 uppercase tracking-wider">Payment Method</label>
-                                    <select
-                                        value={formData.payment_method}
-                                        onChange={e => setFormData({ ...formData, payment_method: e.target.value as any })}
-                                        className="w-full p-2.5 rounded-lg border border-gray-200 dark:border-zinc-700 dark:bg-zinc-800 focus:ring-2 focus:ring-emerald-500 outline-none transition-all"
-                                    >
-                                        {PAYMENT_METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
-                                    </select>
-                                </div>
-                                {formData.payment_method === 'card' && (
-                                    <div>
-                                        <label className="block text-xs font-bold text-gray-500 dark:text-gray-400 mb-1.5 uppercase tracking-wider">Card</label>
+                        <TagField
+                            value={formData.tag || ''}
+                            onChange={tag => setFormData(prev => ({ ...prev, tag }))}
+                            tags={allTags}
+                            recentTags={recentTags}
+                        />
+
+                        <div className="space-y-2">
+                            <span className={labelClass}>Paid with</span>
+                            <ChoicePills
+                                label="Payment method"
+                                options={PAYMENT_METHODS.map(m => ({ value: m.value as PaymentMethod, label: m.label }))}
+                                value={formData.payment_method ?? 'cash'}
+                                onChange={payment_method => setFormData(prev => ({ ...prev, payment_method }))}
+                            />
+                            {formData.payment_method === 'card' && (
                                         <select
+                                            aria-label="Card"
                                             value={formData.credit_card_id || ''}
                                             onChange={e => {
                                                 const selectedCard = creditCards.find(c => c.id === e.target.value);
@@ -461,72 +411,59 @@ export function RecurringRulesPage() {
                                                     setFormData({ ...formData, credit_card_id: e.target.value });
                                                 }
                                             }}
-                                            className="w-full p-2.5 rounded-lg border border-gray-200 dark:border-zinc-700 dark:bg-zinc-800 focus:ring-2 focus:ring-emerald-500 outline-none transition-all"
+                                            className={fieldClass}
                                             required
                                         >
                                             <option value="" disabled>Select card</option>
                                             {creditCards.filter(c => c.enabled || c.id === formData.credit_card_id).map(c => <option key={c.id} value={c.id}>{c.name} {!c.enabled && '(Disabled)'}</option>)}
                                         </select>
-                                    </div>
-                                )}
-                            </div>
+                            )}
+                        </div>
 
-                            <div className="grid grid-cols-2 gap-4">
-                                <div className="relative">
-                                    <label className="block text-xs font-bold text-gray-500 dark:text-gray-400 mb-1.5 uppercase tracking-wider">Amount</label>
-                                    <AmountInput
-                                        value={amountInput}
-                                        onChange={setAmountInput}
-                                        className="w-full p-2.5 rounded-lg border border-gray-200 dark:border-zinc-700 dark:bg-zinc-800 font-bold focus:ring-2 focus:ring-emerald-500 outline-none transition-all"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-xs font-bold text-gray-500 dark:text-gray-400 mb-1.5 uppercase tracking-wider">Currency</label>
-                                    <select
-                                        value={formData.currency_code}
-                                        onChange={e => setFormData({ ...formData, currency_code: e.target.value })}
-                                        className="w-full p-2.5 rounded-lg border border-gray-200 dark:border-zinc-700 dark:bg-zinc-800 focus:ring-2 focus:ring-emerald-500 outline-none transition-all"
-                                    >
-                                        {currencies.map(c => <option key={c.code} value={c.code}>{c.code}</option>)}
-                                    </select>
-                                </div>
-                            </div>
+                        <div>
+                            <span className={labelClass}>Note (optional)</span>
+                            <textarea
+                                aria-label="Note"
+                                value={formData.note || ''}
+                                onChange={e => setFormData({ ...formData, note: e.target.value })}
+                                placeholder="Add extra details..."
+                                rows={2}
+                                className={cn(fieldClass, 'resize-none')}
+                            />
+                        </div>
 
-                            <div className="p-4 bg-gray-50 dark:bg-zinc-800/50 rounded-xl space-y-4">
-                                <h4 className="text-xs font-bold text-gray-400 uppercase tracking-widest flex items-center gap-2">
-                                    <Calendar className="w-3 h-3" /> Duration & Schedule
-                                </h4>
-                                <div className="grid grid-cols-2 gap-4">
+                        <div className="rounded-2xl border border-zinc-200 dark:border-zinc-700 p-3.5 space-y-4">
+                                <div className="grid grid-cols-2 gap-2">
                                     <div>
-                                        <label className="block text-[10px] font-bold text-gray-400 mb-1 uppercase">Start Date</label>
+                                        <label className={labelClass}>Start Date</label>
                                         <input
                                             type="date"
                                             value={formData.start_date || ''}
                                             onChange={e => setFormData({ ...formData, start_date: e.target.value })}
                                             disabled={startIsLocked}
-                                            className="w-full p-2 text-sm rounded-lg border border-gray-200 dark:border-zinc-700 dark:bg-zinc-900 focus:ring-2 focus:ring-emerald-500 outline-none disabled:opacity-60 disabled:cursor-not-allowed"
+                                            className={fieldClass}
                                             required
                                         />
                                     </div>
                                     <div>
-                                        <label className="block text-[10px] font-bold text-gray-400 mb-1 uppercase">End Date (Optional)</label>
+                                        <label className={labelClass}>End Date (Optional)</label>
                                         <input
                                             type="date"
                                             value={formData.end_date || ''}
                                             onChange={e => setFormData({ ...formData, end_date: e.target.value || null })}
                                             min={formData.start_date || undefined}
-                                            className="w-full p-2 text-sm rounded-lg border border-gray-200 dark:border-zinc-700 dark:bg-zinc-900 focus:ring-2 focus:ring-emerald-500 outline-none"
+                                            className={fieldClass}
                                         />
                                     </div>
                                 </div>
 
                                 {startIsLocked && (
-                                    <p className="text-[11px] leading-snug text-amber-600 dark:text-amber-400">
+                                    <p className="text-xs leading-snug text-amber-600 dark:text-amber-400">
                                         This rule has already started, so its start date is locked — changing it would move or erase past occurrences. To shift the day going forward, <span className="font-semibold">Duplicate</span> the rule with a new start date, then set an End Date here to stop the old one.
                                     </p>
                                 )}
                                 {formData.end_date && (
-                                    <p className="text-[10px] leading-snug text-gray-400">
+                                    <p className="text-xs leading-snug text-gray-400">
                                         The last occurrence is on or before this date.
                                     </p>
                                 )}
@@ -537,7 +474,7 @@ export function RecurringRulesPage() {
                                         value={occurrencesHelper}
                                         onChange={e => setOccurrencesHelper(e.target.value)}
                                         placeholder="N times"
-                                        className="w-24 p-2 text-sm rounded-lg border border-gray-200 dark:border-zinc-700 dark:bg-zinc-900 focus:ring-2 focus:ring-emerald-500 outline-none"
+                                        className={cn(fieldClass, 'w-28')}
                                     />
                                     <button
                                         type="button"
@@ -549,7 +486,7 @@ export function RecurringRulesPage() {
                                 </div>
 
                                 <div>
-                                    <label className="block text-[10px] font-bold text-gray-400 mb-1 uppercase">Frequency</label>
+                                    <label className={labelClass}>Frequency</label>
                                     <select
                                         value={formData.schedule_type}
                                         onChange={e => setFormData({
@@ -557,7 +494,7 @@ export function RecurringRulesPage() {
                                             schedule_type: e.target.value as any,
                                             schedule_config: { n: formData.schedule_config?.n || 1 }
                                         })}
-                                        className="w-full p-2 text-sm rounded-lg border border-gray-200 dark:border-zinc-700 dark:bg-zinc-900 focus:ring-2 focus:ring-emerald-500 outline-none"
+                                        className={fieldClass}
                                     >
                                         {SCHEDULE_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
                                     </select>
@@ -565,7 +502,7 @@ export function RecurringRulesPage() {
 
                                 {(formData.schedule_type === 'every_n_days' || formData.schedule_type === 'every_n_months') && (
                                     <div>
-                                        <label className="block text-[10px] font-bold text-gray-400 mb-1 uppercase">
+                                        <label className={labelClass}>
                                             {formData.schedule_type === 'every_n_days' ? 'Every N Days' : 'Every N Months'}
                                         </label>
                                         <input
@@ -576,31 +513,24 @@ export function RecurringRulesPage() {
                                                 ...formData,
                                                 schedule_config: { ...formData.schedule_config, n: parseInt(e.target.value) || 1 }
                                             })}
-                                            className="w-full p-2 text-sm rounded-lg border border-gray-200 dark:border-zinc-700 dark:bg-zinc-900 focus:ring-2 focus:ring-emerald-500 outline-none"
+                                            className={fieldClass}
                                             required
                                         />
                                     </div>
                                 )}
-                            </div>
+                        </div>
 
-                            <div className="flex justify-end gap-3 pt-4">
-                                <button
-                                    type="button"
-                                    onClick={() => setShowForm(false)}
-                                    className="px-6 py-2.5 text-sm font-medium text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 transition-colors"
-                                >
-                                    Cancel
-                                </button>
-                                <button
-                                    type="submit"
-                                    className="px-8 py-2.5 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 shadow-lg shadow-emerald-500/20 transition-all"
-                                >
-                                    Save & Sync
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
+                        <SaveBar
+                            verb="Save"
+                            category={formData.category ?? ''}
+                            tag={formData.tag ?? ''}
+                            ready={!!formData.category && !!formData.tag?.trim()}
+                            loading={false}
+                            onCancel={() => setShowForm(false)}
+                            className="!mt-0"
+                        />
+                    </form>
+                </FormSheet>
             )}
         </div>
     );

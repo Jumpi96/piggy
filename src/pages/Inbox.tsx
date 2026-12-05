@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { AlertTriangle, CheckCircle2, Inbox as InboxIcon, Loader2, Plus, RotateCcw, X, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Inbox as InboxIcon, Loader2, Plus, RotateCcw, XCircle } from 'lucide-react';
 import {
     fetchImportEntries, dismissImportEntry, reopenImportEntry, fetchParameters, fetchCreditCards,
 } from '../lib/api';
@@ -9,6 +9,7 @@ import {
 } from '../lib/imports';
 import type { CreditCard, ImportEntry, ImportSettings, ImportSource, ImportStatusParam } from '../types';
 import { TransactionForm } from '../components/TransactionForm';
+import { FormSheet } from '../components/FormSheet';
 import { cn } from '../lib/utils';
 import { parseLocalDate } from '../lib/dates';
 import { useSyncData } from '../hooks/useSyncData';
@@ -255,33 +256,18 @@ export function Inbox() {
             )}
 
             {confirming && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-                    <div className="bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden border border-gray-100 dark:border-zinc-800">
-                        <div className="p-4 border-b border-gray-100 dark:border-zinc-800 flex items-center justify-between">
-                            <div className="min-w-0">
-                                <h2 className="text-xl font-bold text-gray-900 dark:text-white">Add from Inbox</h2>
-                                <p className="text-xs text-gray-500 truncate">
-                                    {IMPORT_SOURCE_LABELS[confirming.source]} · {confirming.description || IMPORT_KIND_LABELS[confirming.kind]}
-                                </p>
-                            </div>
-                            <button onClick={() => setConfirming(null)} className="p-1 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded-lg transition-colors">
-                                <X className="w-6 h-6 text-gray-500" />
-                            </button>
-                        </div>
-                        <div className="p-4 overflow-y-auto max-h-[80vh]">
-                            <TransactionForm
-                                key={confirming.id}
-                                importEntry={confirming}
-                                importSettings={settings}
-                                onSuccess={() => {
-                                    setConfirming(null);
-                                    load();
-                                }}
-                                onCancel={() => setConfirming(null)}
-                            />
-                        </div>
-                    </div>
-                </div>
+                <FormSheet label="Add from Inbox">
+                    <TransactionForm
+                        key={confirming.id}
+                        importEntry={confirming}
+                        importSettings={settings}
+                        onSuccess={() => {
+                            setConfirming(null);
+                            load();
+                        }}
+                        onCancel={() => setConfirming(null)}
+                    />
+                </FormSheet>
             )}
         </div>
     );

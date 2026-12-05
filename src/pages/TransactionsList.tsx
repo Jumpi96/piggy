@@ -478,7 +478,7 @@ export function TransactionsList() {
                 </div>
             )}
             {editingTransaction && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+                <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
                     <div className="bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden border border-gray-100 dark:border-zinc-800">
                         <div className="p-4 border-b border-gray-100 dark:border-zinc-800 flex items-center justify-between">
                             <h2 className="text-xl font-bold text-gray-900 dark:text-white">Edit Transaction</h2>
@@ -486,7 +486,7 @@ export function TransactionsList() {
                                 <X className="w-6 h-6 text-gray-500" />
                             </button>
                         </div>
-                        <div className="p-4 overflow-y-auto max-h-[80vh]">
+                        <div className="px-4 pt-4 overflow-y-auto max-h-[80vh]">
                             <TransactionForm
                                 initialData={editingTransaction}
                                 onSuccess={() => {
@@ -500,7 +500,7 @@ export function TransactionsList() {
                 </div>
             )}
             {cloningTransaction && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+                <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
                     <div className="bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden border border-gray-100 dark:border-zinc-800">
                         <div className="p-4 border-b border-gray-100 dark:border-zinc-800 flex items-center justify-between">
                             <h2 className="text-xl font-bold text-gray-900 dark:text-white">Clone Transaction</h2>
@@ -508,7 +508,7 @@ export function TransactionsList() {
                                 <X className="w-6 h-6 text-gray-500" />
                             </button>
                         </div>
-                        <div className="p-4 overflow-y-auto max-h-[80vh]">
+                        <div className="px-4 pt-4 overflow-y-auto max-h-[80vh]">
                             <TransactionForm
                                 initialData={cloningTransaction}
                                 mode="clone"
