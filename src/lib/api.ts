@@ -1162,13 +1162,14 @@ export async function countPendingImportEntries(): Promise<number> {
 /**
  * Confirmed entries with the category and tag of their transaction, for suggestions
  * (src/lib/suggestions.ts). Read-only. Cuotas entries have no transaction and are left out.
+ * Direction comes from the transaction: the user may have corrected the import's guess.
  */
 export async function fetchSuggestionHistory(excludeEntryId: string): Promise<SuggestionHistoryItem[]> {
     const db = await getDatabaseAsync();
     const userId = await getUserId();
 
     const result = await db.query<SuggestionHistoryItem>(`
-        SELECT e.description, e.kind, COALESCE(e.direction, t.direction) AS direction,
+        SELECT e.description, e.kind, t.direction,
                e.amount_cents, COALESCE(e.date, t.date) AS date, t.category, t.tag
         FROM import_entries e
         JOIN transactions t ON t.id = e.transaction_id AND t.deleted_at IS NULL
