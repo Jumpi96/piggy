@@ -440,6 +440,22 @@ describe('api', () => {
         });
     });
 
+    describe('fetchSuggestionHistory', () => {
+        it('reads confirmed entries without tracking changes', async () => {
+            mockQuery.mockResolvedValueOnce({ rows: [{ tag: 'comida', amount_cents: '1500' }] });
+            vi.mocked(trackChange).mockClear();
+
+            const result = await api.fetchSuggestionHistory('entry-1');
+
+            expect(result).toEqual([{ tag: 'comida', amount_cents: 1500 }]);
+            expect(mockQuery).toHaveBeenLastCalledWith(
+                expect.stringContaining("e.status = 'confirmed'"),
+                ['test-user-123', 'entry-1']
+            );
+            expect(trackChange).not.toHaveBeenCalled();
+        });
+    });
+
     describe('computeMonthBalance', () => {
         it('computes balance from grouped transactions by direction', async () => {
             // Updated to provide raw transactions since computeMonthBalance now aggregates in code

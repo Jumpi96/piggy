@@ -359,7 +359,8 @@ export function Layout() {
             </aside>
 
             {/* Main Content */}
-            <main className="flex-1 overflow-auto pb-20 md:pb-0">
+            {/* /add has a sticky Save bar, which a scroll container here would stop from sticking. */}
+            <main className={cn("flex-1 pb-20 md:pb-0", location.pathname === '/add' ? 'min-w-0' : 'overflow-auto')}>
                 {/* Mobile sync indicator - floating top right */}
                 <div className="md:hidden fixed top-2 right-2 z-40">
                     <div className="bg-white/90 dark:bg-zinc-900/90 backdrop-blur-sm rounded-full shadow-sm border border-gray-200 dark:border-zinc-700">

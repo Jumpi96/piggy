@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { CATEGORIES, PAYMENT_METHODS } from '../lib/constants';
 import {
     fetchCurrencies,
@@ -6,14 +6,14 @@ import {
     insertTransaction,
     updateTransaction,
     fetchExchangeRate,
-    fetchDistinctTags,
+    fetchDistinctTags, fetchRecentTags, fetchSuggestionHistory,
     insertRecurringRule, updateRecurringRule, fetchRecurringRule, migrateFutureTransactions,
     confirmImportEntry, confirmImportEntryAsInstallments, upsertParameter,
     fetchBalanceEntriesForTransactions, insertBalanceEntry, updateBalanceEntryAmount, deleteBalanceEntry, detachBalanceEntry,
     type TransactionInput
 } from '../lib/api';
 import {
-    DEFAULT_IMPORT_SETTINGS, IMPORT_SETTINGS_KEY, entryInstallments, entryToDraft, installmentAmountCents,
+    DEFAULT_IMPORT_SETTINGS, IMPORT_KIND_LABELS, IMPORT_SETTINGS_KEY, IMPORT_SOURCE_LABELS, entryInstallments, entryToDraft, installmentAmountCents,
     installmentEndDate, installmentNote, matchCardRule,
 } from '../lib/imports';
 import { calculateCreditCardEffectiveDate, getPeriodForDate, getTodayLocalDate, parseLocalDate, formatLocalDate, shouldDeriveCardEffectiveDate } from '../lib/dates';
@@ -22,17 +22,30 @@ import { useNavigate } from 'react-router-dom';
 import { cn, normalizeForComparison } from '../lib/utils';
 import { sortCreditCards } from '../lib/creditCards';
 import { exceptionDatesFrom } from '../lib/recurringUtils';
-import { Loader2 } from 'lucide-react';
+import { merchantName, suggestCategoryTag, type SuggestionHistoryItem, type SuggestionQuery } from '../lib/suggestions';
+import { CategoryPills } from './CategoryPills';
+import { ChoicePills } from './ChoicePills';
+import { DirectionToggle } from './DirectionToggle';
+import { SaveBar } from './SaveBar';
+import { SuggestionButtons } from './SuggestionButtons';
+import { TagField } from './TagField';
+import { fieldClass, labelClass, noticeClass } from './formStyles';
 import { AmountInput } from './AmountInput';
 import { evaluateAmountExpression } from '../lib/amountExpression';
 import { signedBalanceCents } from '../lib/balance';
 
 type LinkedBalanceAction = 'keep' | 'detach' | 'remove';
+type ImportRow = 'amount' | 'date' | 'pay' | 'note';
 
 /** "November" for the financial period a YYYY-MM-DD date falls in (see month_start_day). */
 function monthLabel(dateStr: string): string {
     const [year, month] = getPeriodForDate(dateStr).split('-').map(Number);
     return new Date(year, month - 1, 1).toLocaleString('en-US', { month: 'long' });
+}
+
+/** "21,818.60" */
+function formatMoney(value: number): string {
+    return value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 const shortDateFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
@@ -108,18 +121,25 @@ export function TransactionForm({ initialData, onSuccess, onCancel, mode = 'edit
     const [note, setNote] = useState(initialData?.note || installmentDraft?.note || importDraft?.note || '');
     const [editType, setEditType] = useState<'this' | 'future' | null>(null);
 
-    // Tag Autocomplete State
-    const [showTagSuggestions, setShowTagSuggestions] = useState(false);
-    const tagInputRef = useRef<HTMLInputElement>(null);
-    const suggestionsRef = useRef<HTMLDivElement>(null);
+    const [recentTags, setRecentTags] = useState<string[]>([]);
+    const [history, setHistory] = useState<SuggestionHistoryItem[]>([]);
+    // Import mode: Amount, Date, Paid with and Note are rows that open on tap. Whatever the
+    // import couldn't fill starts open.
+    const [openRows, setOpenRows] = useState<Record<ImportRow, boolean>>(() => ({
+        amount: !!importDraft && !importDraft.amount,
+        date: !!importDraft && !importDraft.date,
+        pay: cuotas != null && !importDraft?.credit_card_id,
+        note: false,
+    }));
 
     useEffect(() => {
         async function loadData() {
             try {
-                const [curData, cardData, tagData] = await Promise.all([
+                const [curData, cardData, tagData, recentData] = await Promise.all([
                     fetchCurrencies(),
                     fetchCreditCards(true),
-                    fetchDistinctTags()
+                    fetchDistinctTags(),
+                    fetchRecentTags()
                 ]);
                 const sortedCurrencies = curData.sort((a, b) => a.code.localeCompare(b.code));
                 setCurrencies(sortedCurrencies);
@@ -129,6 +149,7 @@ export function TransactionForm({ initialData, onSuccess, onCancel, mode = 'edit
                 }
                 setCreditCards(sortCreditCards(cardData));
                 setAllTags(tagData);
+                setRecentTags(recentData);
             } catch (err) {
                 console.error("Failed to load reference data", err);
                 setError("Failed to load currencies or cards. Check console.");
@@ -151,18 +172,26 @@ export function TransactionForm({ initialData, onSuccess, onCancel, mode = 'edit
             .catch(err => console.error('Failed to load balance entries', err));
     }, [initialData, mode]);
 
-    // Close suggestions on click outside
     useEffect(() => {
-        function handleClickOutside(event: MouseEvent) {
-            if (suggestionsRef.current && !suggestionsRef.current.contains(event.target as Node) &&
-                tagInputRef.current && !tagInputRef.current.contains(event.target as Node)) {
-                setShowTagSuggestions(false);
-            }
-        }
-        document.addEventListener("mousedown", handleClickOutside);
-        return () => document.removeEventListener("mousedown", handleClickOutside);
-    }, []);
+        if (!importEntry) return;
+        fetchSuggestionHistory(importEntry.id)
+            .then(setHistory)
+            .catch(err => console.error('Failed to load suggestion history', err));
+    }, [importEntry]);
 
+    // What suggestions are computed for: the imported movement, in the chosen direction.
+    const suggestionQuery = useMemo<SuggestionQuery | null>(() => importEntry ? {
+        description: importEntry.description,
+        kind: importEntry.kind,
+        direction,
+        amount_cents: importEntry.amount_cents,
+        currency_code: importEntry.currency_code,
+        date: importEntry.date ?? getTodayLocalDate(),
+    } : null, [importEntry, direction]);
+    const suggestions = useMemo(
+        () => suggestionQuery ? suggestCategoryTag(suggestionQuery, history) : [],
+        [suggestionQuery, history]
+    );
 
     // The date the transaction is stored under: the card's payment date for a new/raw card
     // purchase, the entered date otherwise.
@@ -208,6 +237,7 @@ export function TransactionForm({ initialData, onSuccess, onCancel, mode = 'edit
             if (!category) throw new Error("Category is required");
             if (!tag) throw new Error("Tag is required");
             if (method === 'card' && !cardId) throw new Error("Credit card is required");
+            if (!date) throw new Error("Date is required");
             if (asInstallments && cuotas != null && method !== 'card') {
                 throw new Error("Cuotas are paid with a credit card: pick the card, or switch cuotas off");
             }
@@ -379,8 +409,6 @@ export function TransactionForm({ initialData, onSuccess, onCancel, mode = 'edit
         }
     };
 
-    const filteredCategories = CATEGORIES.filter(c => c.direction === direction);
-
     // A balance entry links to one saved transaction, so not when saving a rule
     // (cuotas, or "all future ones").
     const savesRule = (asInstallments && cuotas != null) ||
@@ -418,43 +446,165 @@ export function TransactionForm({ initialData, onSuccess, onCancel, mode = 'edit
     const canRememberCard = !!importEntry?.account_ref && method === 'card' && !!cardId &&
         matchCardRule(importEntry, (importSettings ?? DEFAULT_IMPORT_SETTINGS).card_rules)?.credit_card_id !== cardId;
 
-    // Filter tags: match text case-and-accent-insensitively
-    const filteredTags = allTags.filter(t => normalizeForComparison(t).includes(normalizeForComparison(tag)));
+    const categoryFits = !!category && (
+        CATEGORIES.some(c => c.name === category && c.direction === direction) ||
+        !CATEGORIES.some(c => c.name === category)
+    );
+    const changeDirection = (next: Direction) => {
+        setDirection(next);
+        // A category belongs to one direction.
+        if (CATEGORIES.some(c => c.name === category && c.direction !== next)) setCategory('');
+    };
+
+    const amountLabel = asInstallments && cuotas != null ? 'Amount per cuota' : 'Amount';
+    const cardName = creditCards.find(c => c.id === cardId)?.name;
+
+    const amountFields = (
+        <div className="grid grid-cols-3 gap-2">
+            <div className="col-span-2 relative">
+                <label className={labelClass}>{amountLabel}</label>
+                <AmountInput value={amount} onChange={setAmount} className={cn(fieldClass, 'text-xl font-bold')} />
+            </div>
+            <div>
+                <label className={labelClass} htmlFor="currency">Currency</label>
+                <select id="currency" value={currencyCode} onChange={(e) => setCurrencyCode(e.target.value)} className={cn(fieldClass, 'text-lg')}>
+                    {currencies.map(c => (
+                        <option key={c.code} value={c.code}>{c.code}</option>
+                    ))}
+                </select>
+            </div>
+        </div>
+    );
+
+    const dateInput = (
+        <input
+            type="date"
+            aria-label="Date"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+            className={fieldClass}
+            required
+        />
+    );
+
+    const noteInput = (
+        <textarea
+            aria-label="Note"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Add extra details..."
+            rows={2}
+            className={cn(fieldClass, 'resize-none')}
+        />
+    );
+
+    const paymentFields = (
+        <div className="space-y-2">
+            <ChoicePills
+                label="Payment method"
+                options={PAYMENT_METHODS.map(m => ({ value: m.value as PaymentMethod, label: m.label }))}
+                value={method}
+                onChange={setMethod}
+            />
+            {method === 'card' && (
+                <select
+                    aria-label="Card"
+                    value={cardId}
+                    onChange={(e) => setCardId(e.target.value)}
+                    className={fieldClass}
+                    required
+                >
+                    <option value="" disabled>Select card</option>
+                    {creditCards.filter(c => c.enabled || c.id === cardId).map(c => (
+                        <option key={c.id} value={c.id}>{c.name} {!c.enabled && '(Disabled)'}</option>
+                    ))}
+                </select>
+            )}
+        </div>
+    );
+
+    const rememberCardField = canRememberCard && (
+                <div className="flex items-center gap-3 p-2 rounded-lg hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors">
+                    <input
+                        type="checkbox"
+                        id="rememberCard"
+                        checked={rememberCard}
+                        onChange={(e) => setRememberCard(e.target.checked)}
+                        className="w-5 h-5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                    />
+                    <label htmlFor="rememberCard" className="text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer select-none">
+                        Always use this card for <span className="font-mono text-xs">{importEntry?.account_ref}</span>
+                    </label>
+                </div>
+            );
+
+    const importRow = (row: ImportRow, label: string, value: React.ReactNode, editor: React.ReactNode) => (
+        <div>
+            <button
+                type="button"
+                aria-expanded={openRows[row]}
+                onClick={() => setOpenRows(prev => ({ ...prev, [row]: !prev[row] }))}
+                className="flex w-full min-h-13 items-center justify-between gap-3 px-3.5 py-3 text-left"
+            >
+                <span className="text-sm text-zinc-500 dark:text-zinc-400">{label}</span>
+                <span className="min-w-0 text-right text-[15px] font-semibold">{value}</span>
+            </button>
+            {openRows[row] && <div className="px-3.5 pb-3">{editor}</div>}
+        </div>
+    );
+
+    const importAmount = importEntry?.amount_cents;
+    // The card the import's card rule matched, if any.
+    const ruleCardName = creditCards.find(c => c.id === importDraft?.credit_card_id)?.name;
+    const pillClass = 'rounded-full bg-zinc-100 dark:bg-zinc-800 px-2.5 py-0.5 text-[13px] font-medium text-zinc-500 dark:text-zinc-400';
 
     return (
-        <form onSubmit={handleSubmit} className="max-w-lg mx-auto bg-white dark:bg-zinc-900 p-6 pb-24 md:pb-6 rounded-xl shadow-lg border border-gray-100 dark:border-zinc-800 space-y-6">
-
-            {/* Direction Tabs */}
-            <div className="flex bg-gray-100 dark:bg-zinc-800 p-1 rounded-lg">
-                <button
-                    type="button"
-                    onClick={() => setDirection('expense')}
-                    className={cn(
-                        "flex-1 py-2 rounded-md text-sm font-medium transition-all",
-                        direction === 'expense'
-                            ? "bg-white dark:bg-zinc-700 text-red-600 shadow-sm"
-                            : "text-gray-500 hover:text-gray-700 dark:hover:text-gray-300"
-                    )}
-                >
-                    Expense
-                </button>
-                <button
-                    type="button"
-                    onClick={() => setDirection('income')}
-                    className={cn(
-                        "flex-1 py-2 rounded-md text-sm font-medium transition-all",
-                        direction === 'income'
-                            ? "bg-white dark:bg-zinc-700 text-sky-600 shadow-sm"
-                            : "text-gray-500 hover:text-gray-700 dark:hover:text-gray-300"
-                    )}
-                >
-                    Income
-                </button>
-            </div>
+        <form
+            onSubmit={handleSubmit}
+            className={cn(
+                'mx-auto max-w-lg px-4 pt-4 space-y-4 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100',
+                !importEntry && 'rounded-2xl border border-zinc-100 dark:border-zinc-800 shadow-lg'
+            )}
+        >
+            {importEntry ? (
+                <header className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                            <h2 className="text-xl font-bold leading-tight tracking-tight wrap-anywhere">
+                                {merchantName(importEntry.description) || IMPORT_KIND_LABELS[importEntry.kind]}
+                            </h2>
+                            <p className="font-mono text-[13px] text-zinc-500 dark:text-zinc-400 wrap-anywhere">
+                                {importEntry.description || IMPORT_KIND_LABELS[importEntry.kind]}
+                            </p>
+                        </div>
+                        <div className="shrink-0 text-right">
+                            <p className={cn('whitespace-nowrap text-[22px] font-extrabold', direction === 'income' ? 'text-sky-600 dark:text-sky-400' : 'text-red-600 dark:text-red-400')}>
+                                {importAmount == null
+                                    ? '—'
+                                    : `${direction === 'income' ? '+' : '−'}${importEntry.currency_code ?? ''} ${formatMoney(importAmount / 100)}`}
+                            </p>
+                            <p className="text-[13px] font-medium text-zinc-500 dark:text-zinc-400">
+                                {importEntry.date ? formatShortDate(importEntry.date) : 'No date'}
+                            </p>
+                        </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={pillClass}>{IMPORT_SOURCE_LABELS[importEntry.source]}</span>
+                        {ruleCardName && (
+                            <span className={cn(pillClass, 'bg-emerald-50 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-400')}>{ruleCardName}</span>
+                        )}
+                        <DirectionToggle value={direction} onChange={changeDirection} />
+                    </div>
+                </header>
+            ) : (
+                <div className="flex justify-end">
+                    <DirectionToggle value={direction} onChange={changeDirection} />
+                </div>
+            )}
 
             {/* Imported entry bought in cuotas */}
             {cuotas != null && (
-                <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-100 dark:border-amber-900/30 p-3 rounded-xl text-sm text-amber-800 dark:text-amber-200 space-y-1">
+                <div className={cn(noticeClass, 'space-y-1')}>
                     <label className="flex items-center gap-2 font-medium cursor-pointer select-none">
                         <input
                             type="checkbox"
@@ -476,14 +626,14 @@ export function TransactionForm({ initialData, onSuccess, onCancel, mode = 'edit
 
             {/* Recurring Edit Choice */}
             {mode !== 'clone' && initialData?.recurring_rule_id && (
-                <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-100 dark:border-amber-900/30 p-4 rounded-xl space-y-3">
-                    <p className="text-sm font-medium text-amber-800 dark:text-amber-200">This is a recurring transaction. How do you want to save changes?</p>
+                <div className={cn(noticeClass, 'space-y-3')}>
+                    <p className="font-medium">This is a recurring transaction. How do you want to save changes?</p>
                     <div className="flex gap-2">
                         <button
                             type="button"
                             onClick={() => setEditType('this')}
                             className={cn(
-                                "flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-all border",
+                                "flex-1 py-2 px-3 rounded-xl text-xs font-semibold transition-all border",
                                 editType === 'this' || !editType
                                     ? "bg-amber-100 dark:bg-amber-900/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-100"
                                     : "bg-white dark:bg-zinc-800 border-gray-100 dark:border-zinc-700 text-gray-500"
@@ -495,7 +645,7 @@ export function TransactionForm({ initialData, onSuccess, onCancel, mode = 'edit
                             type="button"
                             onClick={() => setEditType('future')}
                             className={cn(
-                                "flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-all border",
+                                "flex-1 py-2 px-3 rounded-xl text-xs font-semibold transition-all border",
                                 editType === 'future'
                                     ? "bg-amber-100 dark:bg-amber-900/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-100"
                                     : "bg-white dark:bg-zinc-800 border-gray-100 dark:border-zinc-700 text-gray-500"
@@ -507,162 +657,65 @@ export function TransactionForm({ initialData, onSuccess, onCancel, mode = 'edit
                 </div>
             )}
 
-            {/* Amount & Currency */}
-            <div className="grid grid-cols-3 gap-4">
-                <div className="col-span-2 space-y-2 relative">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">{asInstallments && cuotas != null ? 'Amount per cuota' : 'Amount'}</label>
-
-                    <AmountInput
-                        value={amount}
-                        onChange={setAmount}
-                        className="w-full p-3 rounded-lg border border-gray-200 dark:border-zinc-700 bg-transparent text-xl font-bold focus:ring-2 focus:ring-emerald-500 outline-none"
-                    />
-                </div>
-                <div className="space-y-2">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Currency</label>
-                    <select
-                        value={currencyCode}
-                        onChange={(e) => setCurrencyCode(e.target.value)}
-                        className="w-full p-3 rounded-lg border border-gray-200 dark:border-zinc-700 bg-transparent text-lg focus:ring-2 focus:ring-emerald-500 outline-none"
-                    >
-                        {currencies.map(c => (
-                            <option key={c.code} value={c.code}>{c.code}</option>
-                        ))}
-                    </select>
-                </div>
-            </div>
-
-            {/* Date */}
-            <div className="space-y-2">
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Date</label>
-                <input
-                    type="date"
-                    value={date}
-                    onChange={(e) => setDate(e.target.value)}
-                    className="w-full p-3 rounded-lg border border-gray-200 dark:border-zinc-700 bg-transparent focus:ring-2 focus:ring-emerald-500 outline-none"
-                    required
-                />
-            </div>
-
-            {/* Category */}
-            <div className="space-y-2">
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Category</label>
-                <select
-                    value={category}
-                    onChange={(e) => setCategory(e.target.value)}
-                    className="w-full p-3 rounded-lg border border-gray-200 dark:border-zinc-700 bg-transparent focus:ring-2 focus:ring-emerald-500 outline-none"
-                    required
-                >
-                    <option value="" disabled>Select category</option>
-                    {filteredCategories.map(c => (
-                        <option key={c.name} value={c.name}>{c.name}</option>
-                    ))}
-                </select>
-            </div>
-
-            {/* Tag (Autocomplete) */}
-            <div className="space-y-2 relative">
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Tag</label>
-                <input
-                    ref={tagInputRef}
-                    type="text"
-                    value={tag}
-                    onFocus={() => setShowTagSuggestions(true)}
-                    onChange={(e) => {
-                        setTag(e.target.value);
-                        setShowTagSuggestions(true);
-                    }}
-                    placeholder="Lunch, Groceries, etc."
-                    className="w-full p-3 rounded-lg border border-gray-200 dark:border-zinc-700 bg-transparent focus:ring-2 focus:ring-emerald-500 outline-none"
-                    required
-                    autoComplete="off"
-                />
-
-                {showTagSuggestions && filteredTags.length > 0 && (
-                    <div
-                        ref={suggestionsRef}
-                        className="absolute z-10 w-full mt-1 bg-white dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700 rounded-lg shadow-lg max-h-48 overflow-y-auto"
-                    >
-                        {filteredTags.map((suggestion) => (
-                            <button
-                                key={suggestion}
-                                type="button"
-                                className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-zinc-700 transition-colors"
-                                onClick={() => {
-                                    setTag(suggestion);
-                                    setShowTagSuggestions(false);
-                                }}
-                            >
-                                {suggestion}
-                            </button>
-                        ))}
+            {!importEntry && (
+                <>
+                    {amountFields}
+                    <div>
+                        <span className={labelClass}>Date</span>
+                        {dateInput}
                     </div>
-                )}
-            </div>
-
-            {/* Note */}
-            <div className="space-y-2">
-                <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Note (Optional)</label>
-                <textarea
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                    placeholder="Add extra details..."
-                    rows={2}
-                    className="w-full p-3 rounded-lg border border-gray-200 dark:border-zinc-700 bg-transparent focus:ring-2 focus:ring-emerald-500 outline-none resize-none"
-                />
-            </div>
-
-            {/* Method */}
-            <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Payment Method</label>
-                    <select
-                        value={method}
-                        onChange={(e) => setMethod(e.target.value as PaymentMethod)}
-                        className="w-full p-3 rounded-lg border border-gray-200 dark:border-zinc-700 bg-transparent focus:ring-2 focus:ring-emerald-500 outline-none"
-                    >
-                        {PAYMENT_METHODS.map(m => (
-                            <option key={m.value} value={m.value}>{m.label}</option>
-                        ))}
-                    </select>
-                </div>
-
-                {method === 'card' && (
-                    <div className="space-y-2">
-                        <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Card</label>
-                        <select
-                            value={cardId}
-                            onChange={(e) => setCardId(e.target.value)}
-                            className="w-full p-3 rounded-lg border border-gray-200 dark:border-zinc-700 bg-transparent focus:ring-2 focus:ring-emerald-500 outline-none"
-                            required
-                        >
-                            <option value="" disabled>Select card</option>
-                            {creditCards.filter(c => c.enabled || c.id === cardId).map(c => (
-                                <option key={c.id} value={c.id}>{c.name} {!c.enabled && '(Disabled)'}</option>
-                            ))}
-                        </select>
-                    </div>
-                )}
-            </div>
-
-            {canRememberCard && (
-                <div className="flex items-center gap-3 p-2 rounded-lg hover:bg-gray-50 dark:hover:bg-zinc-800 transition-colors">
-                    <input
-                        type="checkbox"
-                        id="rememberCard"
-                        checked={rememberCard}
-                        onChange={(e) => setRememberCard(e.target.checked)}
-                        className="w-5 h-5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                    />
-                    <label htmlFor="rememberCard" className="text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer select-none">
-                        Always use this card for <span className="font-mono text-xs">{importEntry?.account_ref}</span>
-                    </label>
-                </div>
+                </>
             )}
+
+            {suggestionQuery && (
+                <SuggestionButtons
+                    suggestions={suggestions}
+                    query={suggestionQuery}
+                    category={category}
+                    tag={tag}
+                    onPick={(s) => {
+                        setCategory(s.category);
+                        setTag(s.tag);
+                    }}
+                />
+            )}
+
+            <CategoryPills direction={direction} value={category} onChange={setCategory} />
+
+            <TagField value={tag} onChange={setTag} tags={allTags} recentTags={recentTags} />
+
+            {importEntry ? (
+                <div className="divide-y divide-zinc-200 dark:divide-zinc-700 rounded-2xl border border-zinc-200 dark:border-zinc-700">
+                    {importRow('amount', amountLabel, !amount ? 'Not set' : `${currencyCode} ${Number.isFinite(Number(amount)) ? formatMoney(Number(amount)) : amount}`, amountFields)}
+                    {importRow('date', 'Date', date ? formatShortDate(date) : 'Not set', dateInput)}
+                    {importRow('pay', 'Paid with', (
+                        <>
+                            {PAYMENT_METHODS.find(m => m.value === method)?.label}
+                            <span className="block text-[13px] font-normal text-zinc-500 dark:text-zinc-400">
+                                {method === 'card' ? cardName ?? 'Pick a card' : IMPORT_SOURCE_LABELS[importEntry.source]}
+                            </span>
+                        </>
+                    ), paymentFields)}
+                    {importRow('note', 'Note', <span className="line-clamp-1 wrap-anywhere">{note || 'None'}</span>, noteInput)}
+                </div>
+            ) : (
+                <>
+                    <div>
+                        <span className={labelClass}>Paid with</span>
+                        {paymentFields}
+                    </div>
+                    <div>
+                        <span className={labelClass}>Note (optional)</span>
+                        {noteInput}
+                    </div>
+                </>
+            )}
+
+            {rememberCardField}
 
             {/* Balance */}
             {showBalance && (
-                <div className="p-3 rounded-xl border border-gray-100 dark:border-zinc-800 space-y-3">
+                <div className="p-3 rounded-2xl border border-zinc-200 dark:border-zinc-700 space-y-3">
                     {linkedEntries.map(entry => {
                         const action = linkedActions[entry.id] ?? 'keep';
                         return (
@@ -692,7 +745,7 @@ export function TransactionForm({ initialData, onSuccess, onCancel, mode = 'edit
                                         <AmountInput
                                             value={linkedAmounts[entry.id] ?? ''}
                                             onChange={v => setLinkedAmounts(prev => ({ ...prev, [entry.id]: v }))}
-                                            className="flex-1 min-w-0 p-2 rounded-lg border border-gray-200 dark:border-zinc-700 bg-transparent font-bold focus:ring-2 focus:ring-emerald-500 outline-none"
+                                            className="flex-1 min-w-0 p-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-bold focus:ring-2 focus:ring-emerald-500 outline-none"
                                         />
                                         <span className="text-sm text-gray-500">{entry.currency_code}</span>
                                     </div>
@@ -729,7 +782,7 @@ export function TransactionForm({ initialData, onSuccess, onCancel, mode = 'edit
                                 <AmountInput
                                     value={balanceAmount}
                                     onChange={v => { setBalanceAmount(v); setBalanceAmountEdited(true); }}
-                                    className="flex-1 min-w-0 p-2 rounded-lg border border-gray-200 dark:border-zinc-700 bg-transparent font-bold focus:ring-2 focus:ring-emerald-500 outline-none"
+                                    className="flex-1 min-w-0 p-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-transparent font-bold focus:ring-2 focus:ring-emerald-500 outline-none"
                                 />
                                 <span className="text-sm text-gray-500">{currencyCode}</span>
                             </div>
@@ -765,34 +818,21 @@ export function TransactionForm({ initialData, onSuccess, onCancel, mode = 'edit
 
             {/* Error Message */}
             {error && (
-                <div className="p-3 bg-red-50 text-red-600 rounded-lg text-sm">
+                <div role="alert" className="p-3 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-300 rounded-xl text-sm">
                     {error}
                 </div>
             )}
 
-            {/* Submit & Cancel */}
-            <div className="flex gap-3">
-                {onCancel && (
-                    <button
-                        type="button"
-                        onClick={onCancel}
-                        className="flex-1 py-4 bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-gray-300 rounded-xl font-bold hover:bg-gray-200 dark:hover:bg-zinc-700 transition-colors"
-                        disabled={isLoading}
-                    >
-                        Cancel
-                    </button>
-                )}
-                <button
-                    type="submit"
-                    disabled={isLoading}
-                    className={cn(
-                        "py-4 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 transition-colors flex items-center justify-center gap-2 disabled:opacity-50",
-                        onCancel ? "flex-[2]" : "w-full"
-                    )}
-                >
-                    {isLoading ? <Loader2 className="animate-spin" /> : 'Save Transaction'}
-                </button>
-            </div>
+            <SaveBar
+                verb={importEntry ? 'Add' : 'Save'}
+                category={category}
+                tag={tag}
+                ready={categoryFits && !!tag.trim()}
+                loading={isLoading}
+                onCancel={onCancel}
+                // On the Add page the bar has to clear the phone's bottom navigation.
+                className={cn('!mt-0', !onCancel && 'bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] md:bottom-0 rounded-b-2xl')}
+            />
         </form>
     );
 }
