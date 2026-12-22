@@ -24,6 +24,9 @@ jobs:
       - name: Run tests
         run: npm test
 
+      - name: Build application and service worker
+        run: npm run build
+
   importer:
     runs-on: ubuntu-latest
 
