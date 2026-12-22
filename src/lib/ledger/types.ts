@@ -65,12 +65,20 @@ export interface FundSplit {
     description?: string;   // optional asset-class note
 }
 
+// Target currency mix of a fund. Accounts matching `ars_patterns` count as pesos;
+// everything else in the fund counts as USD.
+export interface FundCurrencySplit {
+    ars_patterns: string[];
+    expected_ars_ratio: number; // 0..1 target share of the fund held in pesos
+}
+
 export interface FundAllocation {
     label: string;
     subtitle: string;
     note: string;
     pattern: string;        // account prefix for the whole fund (used for its total)
     splits: FundSplit[];
+    currencies?: FundCurrencySplit;
 }
 
 export interface AllocationConfig {
@@ -186,6 +194,46 @@ export const DEFAULT_ALLOCATION_CONFIG: AllocationConfig = {
         discretionary: { target: 9000, pattern: "Assets:0_Discretionary" }
     },
     funds: {
+        ahorro_1: {
+            label: "Ahorro #1",
+            subtitle: "Security fund",
+            note: "Maintain:",
+            pattern: "Assets:1_Security",
+            currencies: {
+                ars_patterns: ["Assets:1_Security:(.*:)?PRFAHOB", "Assets:1_Security:(.*:)?ARS"],
+                expected_ars_ratio: 0.2
+            },
+            splits: [
+                {
+                    name: "Banco USD",
+                    ticker: "Santander",
+                    pattern: "Assets:1_Security:Santander:Checking",
+                    expected_ratio: 3 / 15,
+                    description: "Santander checking account"
+                },
+                {
+                    name: "Premier Renta Fija Ahorro",
+                    ticker: "PRFAHOB",
+                    pattern: "Assets:1_Security:(.*:)?PRFAHOB",
+                    expected_ratio: 3 / 15,
+                    description: "Inflation-linked pesos (CER/UVA)"
+                },
+                {
+                    name: "USD líquido IOL",
+                    ticker: "IOL USD",
+                    pattern: "Assets:1_Security:IOL:USD",
+                    expected_ratio: 4 / 15,
+                    description: "Cash in IOL"
+                },
+                {
+                    name: "IOL Dólar Ahorro Plus",
+                    ticker: "IOLDOLD",
+                    pattern: "Assets:1_Security:(.*:)?IOLDOLD",
+                    expected_ratio: 5 / 15,
+                    description: "USD / short-term USD fixed-income fund"
+                }
+            ]
+        },
         ahorro_2: {
             label: "Ahorro #2",
             subtitle: "Short & medium term",

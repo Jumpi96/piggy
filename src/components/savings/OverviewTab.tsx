@@ -34,6 +34,31 @@ interface ChartData {
     [key: string]: string | number;
 }
 
+// One-line USD/ARS mix: the two segments are the actual shares, the marker is the target.
+function CurrencyRuler({ usd, ars, expectedArs }: { usd: number; ars: number; expectedArs: number }) {
+    const target = `Target ${formatPercent(100 - expectedArs)} USD / ${formatPercent(expectedArs)} ARS`;
+    return (
+        <div className="flex items-center gap-2 text-xs whitespace-nowrap pb-3 border-b border-gray-200 dark:border-zinc-800">
+            <span>
+                USD <span className="font-mono font-bold">{formatPercent(usd)}</span>
+            </span>
+            <div className="relative flex-1 h-2.5" role="img" aria-label={target} title={target}>
+                <div className="flex h-full rounded-full overflow-hidden bg-gray-200 dark:bg-zinc-700">
+                    <div className="bg-blue-500" style={{ width: `${usd}%` }} />
+                    <div className="bg-cyan-500" style={{ width: `${ars}%` }} />
+                </div>
+                <div
+                    className="absolute top-[-3px] bottom-[-3px] w-0.5 bg-gray-700 dark:bg-gray-200"
+                    style={{ left: `${100 - expectedArs}%` }}
+                />
+            </div>
+            <span>
+                <span className="font-mono font-bold">{formatPercent(ars)}</span> ARS
+            </span>
+        </div>
+    );
+}
+
 export function OverviewTab({ kpis, balances }: Props) {
     // Prepare asset breakdown chart data - by individual account
     const assetBreakdown = useMemo(() => {
@@ -362,6 +387,7 @@ export function OverviewTab({ kpis, balances }: Props) {
                                     {formatUSD(fund.total)}
                                 </span>
                             </div>
+                            {fund.currencies && <CurrencyRuler {...fund.currencies} />}
                             <p className="text-xs text-gray-500 dark:text-gray-400">{fund.note}</p>
 
                             <div className="space-y-4">
