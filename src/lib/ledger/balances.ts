@@ -176,6 +176,8 @@ export interface SavingsKPIs {
             expected: number;   // target share of the fund
             description?: string;
         }>;
+        // Shares of the fund by currency, as percentages (only for funds that target a mix)
+        currencies?: { usd: number; ars: number; expectedArs: number };
     }>;
     totalStocksPercentage: number;
     stocksExpected: number;
@@ -262,20 +264,7 @@ export function computeKPIs(
     // distribution is accomplished. Percentages are relative to the fund's own total
     // (not total assets). Fall back to the defaults when a stored config predates funds.
     const fundsConfig = config.funds ?? DEFAULT_ALLOCATION_CONFIG.funds ?? {};
-    const funds = new Map<string, {
-        label: string;
-        subtitle: string;
-        note: string;
-        total: Decimal;
-        splits: Array<{
-            name: string;
-            ticker: string;
-            current: Decimal;
-            percentage: number;
-            expected: number;
-            description?: string;
-        }>;
-    }>();
+    const funds: SavingsKPIs['funds'] = new Map();
 
     for (const [key, fund] of Object.entries(fundsConfig)) {
         // Total is the whole fund (including any idle cash), so an instrument sitting
@@ -290,11 +279,23 @@ export function computeKPIs(
             current: sumByPatterns(balances, [split.pattern]),
         }));
 
+        let currencies: { usd: number; ars: number; expectedArs: number } | undefined;
+        if (fund.currencies) {
+            const arsValue = sumByPatterns(balances, fund.currencies.ars_patterns);
+            const ars = total.isZero() ? 0 : arsValue.div(total).times(100).toNumber();
+            currencies = {
+                usd: total.isZero() ? 0 : 100 - ars,
+                ars,
+                expectedArs: fund.currencies.expected_ars_ratio * 100,
+            };
+        }
+
         funds.set(key, {
             label: fund.label,
             subtitle: fund.subtitle,
             note: fund.note,
             total,
+            currencies,
             splits: splitCurrents.map(({ split, current }) => ({
                 name: split.name,
                 ticker: split.ticker,
